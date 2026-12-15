@@ -1,0 +1,69 @@
+# =============================================================================
+# PhishShield AI - production overrides.
+#
+# Uses images published to the GitHub Container Registry by CI and fronts the
+# stack with Caddy for automatic HTTPS. Intended for a Docker-capable Linux
+# server you own or are authorized to run.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
+#
+# Required in .env: DOMAIN, SECRET_KEY, TOKEN_ENCRYPTION_KEY, POSTGRES_PASSWORD,
+# CORS_ORIGINS=https://$DOMAIN, NEXT_PUBLIC_API_BASE_URL=https://$DOMAIN/api/v1,
+# COOKIE_SECURE=1, ENVIRONMENT=production, MOCK_PROVIDERS=0.
+#
+# The `backend`/`worker`/`frontend` services keep their `build` section so the
+# stack can also be built directly on the server with `--build` if desired.
+# =============================================================================
+
+services:
+  db:
+    restart: always
+
+  backend:
+    image: ghcr.io/anesh2302/phishshield-backend:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: always
+
+  worker:
+    image: ghcr.io/anesh2302/phishshield-backend:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: always
+
+  scanner:
+    image: ghcr.io/anesh2302/phishshield-backend:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: always
+
+  frontend:
+    image: ghcr.io/anesh2302/phishshield-frontend:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: always
+
+  # Reverse proxy + TLS termination. Only this service is exposed to the host.
+  proxy:
+    image: caddy:2-alpine
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - app-net
+    depends_on:
+      frontend:
+        condition: service_started
+      backend:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  caddy_data:
+  caddy_config:

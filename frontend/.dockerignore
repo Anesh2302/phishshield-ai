@@ -1,9 +1,15 @@
+# =============================================================================
+# Build context for the frontend image (./frontend).
+# =============================================================================
+
 node_modules
 .next
 out
 .git
-.env.local
-npm-debug.log*
+.vercel
+.env*
 Dockerfile
+Dockerfile.dev
 .dockerignore
 README.md
+npm-debug.log*

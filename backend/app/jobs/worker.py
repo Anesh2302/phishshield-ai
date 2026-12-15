@@ -74,7 +74,7 @@ class Worker:
 
 def main() -> None:
     configure_logging(settings.log_level, json_logs=settings.is_production)
-    worker = Worker()
+    worker = Worker(queues=settings.worker_queue_list)
     signal.signal(signal.SIGINT, worker.stop)
     signal.signal(signal.SIGTERM, worker.stop)
     worker.run()

@@ -1,81 +1,242 @@
+# =============================================================================
+# PhishShield AI - base Docker Compose (production-oriented).
+#
+# Development (single command, dev overrides applied automatically):
+#     docker compose up --build
+#
+# Production (reverse proxy + TLS, images from GHCR):
+#     docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Runtime secrets live in an untracked .env file (see .env.example).
+# Only the reverse proxy publishes ports; the database and internal service
+# ports are reachable solely on the private Docker networks.
+# =============================================================================
+
+name: phishshield-ai
+
 services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-phishshield}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phishshield}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-phishshield}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - db-net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-phishshield} -d ${POSTGRES_DB:-phishshield}"]
-      interval: 5s
+      interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
+    image: ${BACKEND_IMAGE:-phishshield-backend:local}
     restart: unless-stopped
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-phishshield}:${POSTGRES_PASSWORD:-phishshield}@db:5432/${POSTGRES_DB:-phishshield}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      # Internal database by default. Set EXTERNAL_DATABASE_URL in .env to use
+      # a managed/external Postgres instead of the bundled db service.
+      DATABASE_URL: ${EXTERNAL_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-phishshield}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-phishshield}}
       POSTGRES_HOST: db
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+      MOCK_PROVIDERS: ${MOCK_PROVIDERS:-0}
+      # Offload the authoritative deep file pass to the isolated scanner.
+      SCAN_OFFLOAD: ${SCAN_OFFLOAD:-1}
+      SCAN_QUEUE: ${SCAN_QUEUE:-scan}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+      # ML inference (model baked into the image at build time, read-only here).
+      ML_ENABLED: "1"
+      ML_MODEL_PATH: /app/ml/artifacts/url_model.joblib
+      # Persistent storage (named volume -> /data).
       UPLOAD_DIR: /data/uploads
       QUARANTINE_DIR: /data/quarantine
       EVIDENCE_DIR: /data/evidence
-    ports:
-      - "8000:8000"
     volumes:
-      - ./backend:/app
       - storage:/data
+    networks:
+      - app-net
+      - db-net
     depends_on:
       db:
         condition: service_healthy
-    command: >
-      sh -c "alembic upgrade head &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
 
   worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
+    image: ${BACKEND_IMAGE:-phishshield-backend:local}
     restart: unless-stopped
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-phishshield}:${POSTGRES_PASSWORD:-phishshield}@db:5432/${POSTGRES_DB:-phishshield}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      DATABASE_URL: ${EXTERNAL_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-phishshield}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-phishshield}}
       POSTGRES_HOST: db
+      MOCK_PROVIDERS: ${MOCK_PROVIDERS:-0}
+      WORKER_QUEUES: default
+      ML_ENABLED: "1"
+      ML_MODEL_PATH: /app/ml/artifacts/url_model.joblib
       UPLOAD_DIR: /data/uploads
       QUARANTINE_DIR: /data/quarantine
       EVIDENCE_DIR: /data/evidence
     volumes:
-      - ./backend:/app
       - storage:/data
+    networks:
+      - app-net
+      - db-net
     depends_on:
       db:
         condition: service_healthy
     command: ["python", "-m", "app.jobs.worker"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+
+  # Isolated file-analysis scanner.
+  #
+  # Runs the deep, authoritative static analysis for uploaded files in a
+  # dedicated container that:
+  #   * has NO internet access (attached only to the internal db-net),
+  #   * mounts the quarantine volume read-only (no host filesystem access),
+  #   * drops all Linux capabilities, is read-only, cannot gain privileges,
+  #   * never executes uploaded content (static inspection only).
+  scanner:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: ${BACKEND_IMAGE:-phishshield-backend:local}
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      DATABASE_URL: ${EXTERNAL_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-phishshield}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-phishshield}}
+      POSTGRES_HOST: db
+      MOCK_PROVIDERS: ${MOCK_PROVIDERS:-0}
+      ML_ENABLED: "0"
+      UPLOAD_DIR: /data/uploads
+      QUARANTINE_DIR: /data/quarantine
+      EVIDENCE_DIR: /data/evidence
+      WORKER_QUEUES: scan
+      SCAN_QUEUE: scan
+    volumes:
+      # Read-only access to quarantined files; no writable host path.
+      - storage:/data:ro
+    networks:
+      # Internal-only network: the scanner cannot reach the internet.
+      - db-net
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "app.jobs.worker"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+          pids: 256
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
       args:
+        # Inlined into the browser bundle at build time. Must be the public URL
+        # the browser can reach, ending in /api/v1.
         NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+    image: ${FRONTEND_IMAGE:-phishshield-frontend:local}
     restart: unless-stopped
     environment:
+      NODE_ENV: production
       NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
-      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://backend:8000}
-    ports:
-      - "3000:3000"
+    networks:
+      - app-net
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+networks:
+  # Public-facing network (frontend + backend + reverse proxy).
+  app-net:
+    driver: bridge
+  # Private data network: the database is never reachable from app-net.
+  db-net:
+    driver: bridge
+    internal: true
 
 volumes:
   pgdata:

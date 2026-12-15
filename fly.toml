@@ -1,0 +1,68 @@
+# Fly.io configuration for the PhishShield AI backend + ML inference service.
+#
+# OPTIONAL. Docker Compose is the primary runtime and deployment system
+# (see docs/docker-deployment.md). This file is retained as an alternative
+# single-host option and is NOT required to run or deploy PhishShield AI.
+#
+# Secrets (NOT set here) are provided with `fly secrets set`:
+#   SECRET_KEY, TOKEN_ENCRYPTION_KEY, DATABASE_URL, CORS_ORIGINS
+#
+# Deploy from the repository root:  fly deploy
+app = "phishshield-ai-api"
+primary_region = "bom"
+
+[build]
+  # Build context is the repository root; the backend image lives in backend/.
+  dockerfile = "backend/Dockerfile"
+
+[deploy]
+  # Runs before new machines are started; creates/updates the schema on Postgres.
+  release_command = "alembic upgrade head"
+
+[env]
+  ENVIRONMENT = "production"
+  LOG_LEVEL = "INFO"
+  COOKIE_SECURE = "1"
+  SESSION_COOKIE_NAME = "phishshield_session"
+  # Non-production mock providers must stay off in production.
+  MOCK_PROVIDERS = "0"
+  # ML inference (model trained at image build time).
+  ML_ENABLED = "1"
+  ML_MODEL_PATH = "/app/ml/artifacts/url_model.joblib"
+  # Optional third-party providers stay disabled until credentials exist.
+  GMAIL_ENABLED = "0"
+  OUTLOOK_ENABLED = "0"
+  THREATINTEL_ENABLED = "0"
+  # Persistent storage (attached Fly volume).
+  UPLOAD_DIR = "/data/uploads"
+  QUARANTINE_DIR = "/data/quarantine"
+  EVIDENCE_DIR = "/data/evidence"
+  # Run the background jobs worker alongside the API in this machine.
+  RUN_WORKER = "1"
+  MAX_UPLOAD_MB = "25"
+
+[[mounts]]
+  source = "phishshield_data"
+  destination = "/data"
+
+[processes]
+  app = "uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  # Keep one machine warm so scheduled jobs (worker) stay alive between requests.
+  min_machines_running = 1
+  processes = ["app"]
+  health_check_path = "/api/v1/health"
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 100
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1024mb"

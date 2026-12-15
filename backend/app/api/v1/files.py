@@ -22,6 +22,7 @@ from app.core.database import get_db
 from app.core.deps import AuthContext, get_auth_context, require_csrf, require_role
 from app.models import FileObject, FileReport
 from app.modules.files.analyzer import analyze_bytes
+from app.modules.files.reporting import recommendation_for_severity, verdict_for_score
 from app.modules.files.storage import FileStorage
 from app.schemas import DetectionResult, Page
 from app.services.alerts import create_alert
@@ -75,9 +76,9 @@ async def upload_file(file: UploadFile = File(...),
         target=analysis.sha256,
         score=analysis.score,
         severity=analysis.severity,
-        verdict=_verdict(analysis.score),
+        verdict=verdict_for_score(analysis.score),
         evidence=analysis.evidence,
-        recommended_action=_recommendation(str(analysis.severity)),
+        recommended_action=recommendation_for_severity(str(analysis.severity)),
         metadata=analysis.metadata,
     )
     scan = persist_detection(db, tenant_id=ctx.tenant_id, user_id=ctx.user_id, result=result,
@@ -97,6 +98,20 @@ async def upload_file(file: UploadFile = File(...),
     db.commit()
     db.refresh(scan)
     db.refresh(record)
+
+    # Optionally offload a deep, authoritative analysis pass to the isolated
+    # scanner container (no network, read-only filesystem). The inline pass
+    # above already produced the immediate result returned to the client.
+    if settings.scan_offload:
+        from app.jobs.queue import enqueue
+
+        enqueue(
+            db,
+            task="file.deep_scan",
+            payload={"file_id": record.id},
+            idempotency_key=f"filedeep:{record.id}",
+            queue=settings.scan_queue,
+        )
 
     alert_created = False
     if analysis.score >= 65:
@@ -198,21 +213,3 @@ def delete_file(file_id: str, ctx: AuthContext = Depends(require_csrf),
                  commit=False)
     db.commit()
     return Response(status_code=204)
-
-
-def _verdict(score: int) -> str:
-    if score >= 65:
-        return "malicious"
-    if score >= 40:
-        return "suspicious"
-    if score >= 20:
-        return "low_risk"
-    return "benign"
-
-
-def _recommendation(sev: str) -> str:
-    if sev in ("high", "critical"):
-        return "Do not open or execute this file. Keep it quarantined and escalate to your security team."
-    if sev == "medium":
-        return "Treat with caution and verify the source before opening."
-    return "No strong indicators found, but static analysis is not proof of safety."

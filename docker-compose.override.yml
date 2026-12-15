@@ -1,0 +1,69 @@
+# =============================================================================
+# PhishShield AI - development overrides.
+#
+# Applied automatically by `docker compose up` (Compose loads
+# docker-compose.override.yml by default). DO NOT use this file for production.
+#
+#   docker compose up --build        # start the dev stack (hot reload)
+#   docker compose logs -f backend   # follow logs
+#   docker compose down              # stop (keeps volumes)
+#
+# Source is bind-mounted for live reload. Secrets still come from .env.
+# =============================================================================
+
+services:
+  db:
+    # Expose Postgres only on the loopback interface for local inspection.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
+  backend:
+    environment:
+      ENVIRONMENT: development
+      COOKIE_SECURE: "0"
+      MOCK_PROVIDERS: ${MOCK_PROVIDERS:-0}
+    volumes:
+      - ./backend:/app
+      - ./ml:/app/ml:ro
+      - storage:/data
+    # Dev needs a writable filesystem for live-edited sources / caches.
+    read_only: false
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  worker:
+    environment:
+      ENVIRONMENT: development
+    volumes:
+      - ./backend:/app
+      - ./ml:/app/ml:ro
+      - storage:/data
+    read_only: false
+
+  scanner:
+    environment:
+      ENVIRONMENT: development
+    volumes:
+      - ./backend:/app
+      - ./ml:/app/ml:ro
+      - storage:/data
+    read_only: false
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  frontend_node_modules:

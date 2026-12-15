@@ -78,7 +78,7 @@ Android client ────────────┘              │
   same models run on Postgres (target) and SQLite (tests). Initial migration `87071b699202`.
 - **Queue:** durable, DB-backed queue with a separate `python -m app.jobs.worker` process.
   Registered handlers: `integration.sync_account`, `integration.renew`, `soc.correlate`,
-  `retention.purge`.
+  `retention.purge`, `file.deep_scan` (runs in the isolated scanner container).
 - **Frontend:** Next.js 16 (App Router, TypeScript, no CSS framework), cookie-based auth with
   `credentials: "include"` and a CSRF header.
 
@@ -102,14 +102,19 @@ phishshield-ai/
 │  │  ├─ models.py         ORM models
 │  │  └─ schemas.py        Pydantic v2 schemas
 │  ├─ migrations/          Alembic env + versions
-│  ├─ scripts/smoke_test.py
-│  └─ tests/               78 tests
+│  ├─ scripts/smoke_test.py, scripts/check_production_env.py
+│  └─ tests/               81 tests
 ├─ frontend/                Next.js console (12 module pages + login + dashboard)
 ├─ extension/               Chrome MV3 extension (URL + email detection)
 ├─ android/                 Kotlin Android client (login + URL scan)
 ├─ ml/                      train_url_model.py + artifacts/
-├─ docs/                    architecture, api-reference, deployment, security, final-audit-report
-├─ docker-compose.yml       db + backend + worker + frontend
+├─ docs/                    architecture, api-reference, deployment, docker-deployment,
+│                           docker-hardening, backup-restore, security, final-audit-report
+├─ deploy/Caddyfile         production reverse proxy (automatic HTTPS)
+├─ docker-compose.yml       db + backend + worker + scanner + frontend (production-oriented)
+├─ docker-compose.override.yml   development overrides
+├─ docker-compose.prod.yml       production overrides (GHCR images + Caddy TLS)
+├─ .github/workflows/       ci.yml + docker-publish.yml (GHCR)
 ├─ .env.example
 └─ README.md
 ```
@@ -193,19 +198,32 @@ All configuration is environment-driven (`backend/app/core/config.py`); see
 
 ## Running with Docker
 
+Docker Compose is the primary way to run the platform. Development:
+
 ```powershell
-Copy-Item .env.example .env      # fill in secrets
-docker compose build
-docker compose up
+Copy-Item .env.example .env      # fill in secrets (SECRET_KEY, POSTGRES_PASSWORD, ...)
+docker compose up --build        # dev overrides applied automatically
 ```
 
 Compose brings up `db` (Postgres 16), `backend` (runs `alembic upgrade head` then uvicorn),
-`worker`, and `frontend` (Next.js). The backend image is non-root and health-checked. The
-frontend image receives `NEXT_PUBLIC_API_BASE_URL` as a build arg because `NEXT_PUBLIC_*`
-values are inlined into the client bundle at build time.
+`worker` (default queue), `scanner` (isolated deep file-analysis worker), and `frontend`
+(Next.js). The backend image is non-root and health-checked. The frontend image receives
+`NEXT_PUBLIC_API_BASE_URL` as a build arg because `NEXT_PUBLIC_*` values are inlined into the
+client bundle at build time.
 
-See [`docs/deployment.md`](docs/deployment.md) for production hardening (HTTPS, secrets,
-Postgres backups, scaling the worker).
+Production (images from GHCR, Caddy automatic HTTPS):
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+```
+
+The `scanner` runs in a dedicated container with **no internet access**, a read-only
+filesystem, all capabilities dropped, and the quarantine volume mounted read-only. Uploaded
+files are inspected statically and never executed.
+
+See [`docs/docker-deployment.md`](docs/docker-deployment.md) for the full guide,
+[`docs/docker-hardening.md`](docs/docker-hardening.md) for container security, and
+[`docs/backup-restore.md`](docs/backup-restore.md) for backups.
 
 ---
 
@@ -213,7 +231,7 @@ Postgres backups, scaling the worker).
 
 ```powershell
 Set-Location backend
-..\backend\.venv\Scripts\python.exe -m pytest -q                       # 78 passed
+..\backend\.venv\Scripts\python.exe -m pytest -q                       # 81 passed
 ..\backend\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term   # ~78% coverage
 ..\backend\.venv\Scripts\python.exe -m ruff check app tests            # clean
 ```

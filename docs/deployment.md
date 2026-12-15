@@ -3,13 +3,26 @@
 This guide covers running PhishShield AI beyond a laptop: hardened configuration, containers,
 database, workers, TLS, scaling, backups and operations.
 
+> **Docker-first:** the primary deployment path is Docker Compose. See
+> [docker-deployment.md](docker-deployment.md) for the complete Docker guide
+> (development + production), [docker-hardening.md](docker-hardening.md) for
+> container security, and [backup-restore.md](backup-restore.md) for backups.
+> Fly.io (`fly.toml`) is optional and no longer required.
+
 ## 1. Build & run with Docker Compose
+
+Development (overrides applied automatically):
 
 ```bash
 cp .env.example .env      # then edit secrets (see §2)
-docker compose build
-docker compose up -d
+docker compose up --build
 docker compose ps
+```
+
+Production (reverse proxy + TLS, images from GHCR):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
 Compose provisions:
@@ -18,8 +31,10 @@ Compose provisions:
 | --- | --- |
 | `db` | Postgres 16 (named volume `pgdata`), health-checked with `pg_isready` |
 | `backend` | Runs `alembic upgrade head` then `uvicorn app.main:app` on `:8000` |
-| `worker` | Runs `python -m app.jobs.worker` |
+| `worker` | Runs `python -m app.jobs.worker` (default queue) |
+| `scanner` | Isolated deep file-analysis worker on the `scan` queue (no internet, read-only) |
 | `frontend` | Next.js `npm start` on `:3000` |
+| `proxy` | Caddy reverse proxy + automatic HTTPS (production only) |
 
 The backend container runs as a non-root user and stores files under the `storage` volume
 (`/data/uploads`, `/data/quarantine`, `/data/evidence`).
@@ -65,11 +80,13 @@ and `frontend:3000`. Requirements:
   docker compose run --rm backend alembic upgrade head
   ```
 
-- Back up regularly:
+- Back up regularly (the database **and** the `storage` volume):
 
   ```bash
-  docker compose exec db pg_dump -U phishshield phishshield > backup_$(date +%F).sql
+  docker compose exec -T db pg_dump -U phishshield -Fc phishshield > backup_$(date +%F).dump
   ```
+
+  Full backup/restore procedures: [backup-restore.md](backup-restore.md).
 
 - The schema uses portable types, so SQLite works for local dev/quickstart only — do not run
   SQLite in production.
@@ -82,6 +99,10 @@ and `frontend:3000`. Requirements:
   API replicas either enforce limits at the proxy or swap `app/core/rate_limit.py`'s store for a
   shared backend (e.g. Redis) behind the same `check()` interface.
 - The worker requeues jobs orphaned by crashed replicas (`reclaim_stale`, default 600s).
+- The `scanner` consumes only the `scan` queue (`WORKER_QUEUES=scan`) and runs deep file
+  analysis in an isolated container (no internet, read-only filesystem, capabilities dropped).
+  With `SCAN_OFFLOAD=1` (Docker default) uploads are analysed inline for the immediate response
+  and queued for the authoritative deep pass. See [docker-hardening.md](docker-hardening.md).
 
 ## 6. Configuration reference
 

@@ -1,0 +1,58 @@
+# =============================================================================
+# Build context for the backend image (repository root).
+#
+# Only backend/ and ml/ are needed to build the backend image; everything else
+# is excluded to keep the build context small and to guarantee that no secrets,
+# user data or unrelated apps are shipped into the image.
+# =============================================================================
+
+# VCS / CI / editor
+.git
+.github
+.vscode
+.idea
+
+# Other applications and docs not needed in the backend image
+frontend
+android
+extension
+docs
+README.md
+**/*.md
+
+# Docker / deployment descriptors (not part of the application image)
+docker-compose.yml
+docker-compose.*.yml
+fly.toml
+deploy
+
+# Environment / secrets
+.env
+.env.*
+**/.env
+**/.env.local
+**/.vercel
+
+# Python caches / virtualenvs / test tooling
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/venv
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/*.egg-info
+backend/tests
+
+# Databases / local storage / logs (never ship user data or secrets)
+**/*.db
+**/*.sqlite3
+backend/storage
+storage
+**/*.log
+hs_err_pid*.log
+core.*
+
+# Prebuilt ML artifacts: the image trains the model from committed source at
+# build time, so committed binaries are intentionally excluded.
+ml/artifacts

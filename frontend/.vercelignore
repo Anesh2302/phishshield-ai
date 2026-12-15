@@ -1,0 +1,12 @@
+# Never upload local env files to Vercel (they point at localhost and must not
+# override the project's configured environment variables).
+.env
+.env.local
+.env.*.local
+.env.development
+
+node_modules
+.next
+out
+npm-debug.log*
+.vercel

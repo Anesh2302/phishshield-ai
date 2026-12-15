@@ -1,0 +1,40 @@
+# =============================================================================
+# Caddy reverse proxy + automatic HTTPS for PhishShield AI.
+#
+# Requirements:
+#   * DOMAIN is set in .env (e.g. DOMAIN=phishshield.example.com)
+#   * DNS A/AAAA record for DOMAIN points at this server
+#   * inbound TCP 80 and 443 (and UDP 443 for HTTP/3) are open
+#
+# Caddy automatically obtains and renews a Let's Encrypt certificate for DOMAIN.
+# All /api/* traffic is forwarded to the backend; everything else to the
+# Next.js frontend. TLS is terminated here, so set COOKIE_SECURE=1 in .env.
+# =============================================================================
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	# API, docs and OpenAPI schema are served by FastAPI.
+	@backend path /api/* /docs /redoc /openapi.json
+	handle @backend {
+		reverse_proxy backend:8000
+	}
+
+	# Everything else is the web console.
+	handle {
+		reverse_proxy frontend:3000
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

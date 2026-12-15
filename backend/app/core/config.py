@@ -88,10 +88,38 @@ class Settings(BaseSettings):
     # --- Mock providers ---
     mock_providers: bool = False
 
+    # --- Background processing ---
+    # Worker queues this process consumes (comma-separated). The isolated
+    # scanner container sets this to "scan" so deep file analysis runs in a
+    # dedicated, network-restricted container.
+    worker_queues: str = "default"
+    # When true, the upload endpoint offloads deep file analysis to the
+    # dedicated scanner container via the durable queue instead of only
+    # analysing inline. Off by default so tests/single-process runs stay simple.
+    scan_offload: bool = False
+    scan_queue: str = "scan"
+
+    @property
+    def worker_queue_list(self) -> list[str]:
+        queues = [q.strip() for q in self.worker_queues.split(",") if q.strip()]
+        return queues or ["default"]
+
     @field_validator("cors_origins")
     @classmethod
     def _strip_origins(cls, v: str) -> str:
         return v.strip()
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalize_db_url(cls, v: str) -> str:
+        # Managed providers (Fly, Heroku, Render, ...) hand out postgres:// or
+        # postgresql:// URLs. Route them through the psycopg (v3) driver that is
+        # installed, so the same URL works without editing.
+        if v.startswith("postgres://"):
+            return "postgresql+psycopg://" + v[len("postgres://"):]
+        if v.startswith("postgresql://"):
+            return "postgresql+psycopg://" + v[len("postgresql://"):]
+        return v
 
     @property
     def cors_origin_list(self) -> list[str]:
